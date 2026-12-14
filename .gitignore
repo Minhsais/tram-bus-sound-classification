@@ -1,0 +1,14 @@
+# macOS
+.DS_Store
+
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# External test data from other Freesound users (not ours to redistribute)
+test/
+
+# Archives and drafts
+*.zip
+~$*.docx
