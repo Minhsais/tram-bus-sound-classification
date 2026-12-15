@@ -13,6 +13,9 @@ Classify one signal with the model saved by the training run:
 
 Evaluate the saved model on a separate test folder (one sub-folder per class):
     python project_sai_le.py --test test
+
+Recreate the four report figures and the extra statistics used in the report:
+    python project_sai_le.py --report --data tram_bus --test test
 """
 
 import argparse
@@ -43,6 +46,7 @@ N_MFCC = 20
 SEED = 42
 MODEL_FILE = "model_tram_bus.joblib"
 FIG_DIR = "figures"
+REPORT_DIR = "report_figs"
 
 
 
@@ -190,11 +194,11 @@ def plot_validation(val_results):
     plt.tight_layout(); plt.savefig(f"{FIG_DIR}/5_validation.png", dpi=150); plt.close()
 
 
-def plot_confusion(y_true, y_pred, title):
+def plot_confusion(y_true, y_pred, title, filename="6_confusion_test.png"):
     cm = confusion_matrix(y_true, y_pred, labels=[0, 1])
     ConfusionMatrixDisplay(cm, display_labels=CLASSES).plot(cmap="Blues", colorbar=False)
     plt.title(title); plt.tight_layout()
-    plt.savefig(f"{FIG_DIR}/6_confusion_test.png", dpi=150); plt.close()
+    plt.savefig(f"{FIG_DIR}/{filename}", dpi=150); plt.close()
 
 
 # Main pipeline
@@ -332,8 +336,155 @@ def test(test_dir):
             print("  (only one trained class in the test folder, so accuracy = recall of "
                   "that class and precision is not meaningful)")
         os.makedirs(FIG_DIR, exist_ok=True)
-        plot_confusion(y_true, y_pred, f"External test set, {saved['name']}")
-        os.replace(f"{FIG_DIR}/6_confusion_test.png", f"{FIG_DIR}/7_confusion_external.png")
+        plot_confusion(y_true, y_pred, f"External test set, {saved['name']}",
+                       filename="7_confusion_external.png")
+
+
+# Report figures and extra statistics (--report)
+def list_test_files(test_dir):
+    """Like list_files, but wav files may be in nested folders (test/tram/samples/...)."""
+    files, labels = [], []
+    for label, cls in enumerate(CLASSES):
+        found = sorted(glob.glob(os.path.join(test_dir, cls, "**", "*.wav"), recursive=True))
+        files += found
+        labels += [label] * len(found)
+    return files, np.array(labels)
+
+
+FEATURE_GROUPS = {
+    "MFCC mean+std": [n for n in FEATURE_NAMES if n.startswith("mfcc")],
+    "Delta MFCC": [n for n in FEATURE_NAMES if n.startswith("dmfcc")],
+    "Spectral shape": ["centroid_mean", "centroid_std", "bandwidth_mean",
+                       "rolloff_mean", "flatness_mean"],
+    "ZCR+RMS+low-energy": ["zcr_mean", "rms_mean", "rms_std", "low_energy_ratio"],
+    "All features": FEATURE_NAMES,
+}
+
+
+def report(data_dir, test_dir):
+    """Recreate the report figures (report_figs/) and print the numbers quoted in the text."""
+    os.makedirs(REPORT_DIR, exist_ok=True)
+    plt.rcParams.update({"font.size": 9, "axes.titlesize": 9.5, "axes.labelsize": 9})
+    files, y = list_files(data_dir)
+    efiles, ye = list_test_files(test_dir)
+    X = np.array([extract_features(load_audio(f)) for f in files])
+    Xe = np.array([extract_features(load_audio(f)) for f in efiles])
+    print(f"Own data: {len(files)} files, external test data: {len(efiles)} files")
+    col = lambda name: FEATURE_NAMES.index(name)
+
+    # Figure 1: spectrograms of one bus and one tram
+    fig, ax = plt.subplots(1, 2, figsize=(7.2, 2.5), sharey=True)
+    for i, (label, cls) in enumerate([(0, "Bus"), (1, "Tram")]):
+        f = files[int(np.where(y == label)[0][0])]
+        D = librosa.amplitude_to_db(np.abs(librosa.stft(load_audio(f), n_fft=N_FFT,
+                                                        hop_length=HOP)), ref=np.max)
+        img = librosa.display.specshow(D, sr=SR, hop_length=HOP, x_axis="time",
+                                       y_axis="log", ax=ax[i], cmap="magma", vmin=-80)
+        ax[i].set_title(f"{cls} ({os.path.basename(f)})")
+        ax[i].set_xlabel("Time (s)"); ax[i].set_ylabel("Frequency (Hz)" if i == 0 else "")
+    fig.colorbar(img, ax=ax, pad=0.02).set_label("Level (dB)")
+    plt.savefig(f"{REPORT_DIR}/fig1_spectrograms.png", dpi=220, bbox_inches="tight"); plt.close()
+
+    # Figure 2: four features, own data vs external data
+    feats = [("mfcc0_mean", "MFCC 0 mean (dB)"), ("low_energy_ratio", "Energy below 250 Hz (ratio)"),
+             ("rolloff_mean", "Spectral roll-off (Hz)"), ("centroid_mean", "Spectral centroid (Hz)")]
+    fig, ax = plt.subplots(1, 4, figsize=(7.4, 2.4))
+    for a, (name, label) in zip(ax, feats):
+        j = col(name)
+        bp = a.boxplot([X[y == 0, j], X[y == 1, j], Xe[ye == 0, j], Xe[ye == 1, j]],
+                       widths=0.6, patch_artist=True, medianprops=dict(color="black"))
+        for patch, c in zip(bp["boxes"], ["#1f77b4", "#ff7f0e"] * 2):
+            patch.set_facecolor(c); patch.set_alpha(0.7)
+        a.set_xticks([1, 2, 3, 4], ["bus\nown", "tram\nown", "bus\next", "tram\next"], fontsize=7.5)
+        a.set_ylabel(label, fontsize=8); a.set_xlabel("Class and data set", fontsize=8)
+    plt.tight_layout(w_pad=0.6); plt.savefig(f"{REPORT_DIR}/fig2_features.png", dpi=220); plt.close()
+
+    # Figure 3a: model selection (same split and CV as train())
+    idx_trval, idx_test = train_test_split(np.arange(len(y)), test_size=0.2, stratify=y,
+                                           random_state=SEED)
+    cv = RepeatedStratifiedKFold(n_splits=5, n_repeats=10, random_state=SEED)
+    val = {}
+    for name, m in candidate_models().items():
+        r = cross_validate(m, X[idx_trval], y[idx_trval], cv=cv, scoring="accuracy")["test_score"]
+        val[name] = (r.mean(), r.std())
+    best_name = max(val, key=lambda n: (round(val[n][0], 3), -val[n][1]))
+
+    # Figure 3b: each feature group alone, CV on own data and external test
+    groups = {}
+    for g, names in FEATURE_GROUPS.items():
+        cols = [col(n) for n in names]
+        r = cross_validate(candidate_models()[best_name], X[:, cols], y, cv=cv,
+                           scoring="accuracy")["test_score"]
+        m = candidate_models()[best_name].fit(X[:, cols], y)
+        groups[g] = (r.mean(), r.std(), accuracy_score(ye, m.predict(Xe[:, cols])))
+
+    fig, ax = plt.subplots(1, 2, figsize=(7.4, 2.8), gridspec_kw={"width_ratios": [1.05, 1]})
+    names = list(val); pos = np.arange(len(names))
+    ax[0].barh(pos, [val[n][0] for n in names], xerr=[val[n][1] for n in names],
+               color="#2ca02c", capsize=2, height=0.7)
+    ax[0].set_yticks(pos, names, fontsize=7.5); ax[0].invert_yaxis()
+    ax[0].set_xlabel("Validation accuracy"); ax[0].set_ylabel("Model"); ax[0].set_xlim(0, 1.1)
+    ax[0].set_title("(a) Model selection (50 validation folds)")
+    gn = list(groups); xp = np.arange(len(gn)); w = 0.38
+    ax[1].bar(xp - w / 2, [groups[g][0] for g in gn], w, yerr=[groups[g][1] for g in gn],
+              capsize=2, label="Cross-validation (own data)", color="#9467bd")
+    ax[1].bar(xp + w / 2, [groups[g][2] for g in gn], w,
+              label="External test (other users)", color="#8c564b")
+    ax[1].set_xticks(xp, gn, rotation=25, ha="right", fontsize=7.5)
+    ax[1].set_ylim(0, 1.4); ax[1].set_yticks([0, 0.25, 0.5, 0.75, 1.0])
+    ax[1].set_ylabel("Accuracy"); ax[1].set_xlabel("Feature group")
+    ax[1].axhline(0.5, color="gray", ls="--", lw=0.8)
+    ax[1].legend(fontsize=7, loc="upper center", frameon=False)
+    ax[1].set_title(f"(b) Feature groups, {best_name}")
+    plt.tight_layout(); plt.savefig(f"{REPORT_DIR}/fig3_models_features.png", dpi=220); plt.close()
+
+    # Figure 4: confusion matrices, internal test and external test
+    dev_model = candidate_models()[best_name].fit(X[idx_trval], y[idx_trval])
+    final = candidate_models()[best_name].fit(X, y)
+    cms = [confusion_matrix(y[idx_test], dev_model.predict(X[idx_test]), labels=[0, 1]),
+           confusion_matrix(ye, final.predict(Xe), labels=[0, 1])]
+    titles = [f"(a) Internal test ({len(idx_test)} files)", f"(b) External test ({len(ye)} files)"]
+    fig, ax = plt.subplots(1, 2, figsize=(5.6, 2.4))
+    for a, cm, t in zip(ax, cms, titles):
+        a.imshow(cm, cmap="Blues", vmin=0, vmax=cm.max())
+        for i in range(2):
+            for j in range(2):
+                a.text(j, i, cm[i, j], ha="center", va="center", fontsize=11,
+                       color="white" if cm[i, j] > cm.max() / 2 else "black")
+        a.set_xticks([0, 1], CLASSES); a.set_yticks([0, 1], CLASSES)
+        a.set_xlabel("Predicted class"); a.set_ylabel("True class"); a.set_title(t)
+    plt.tight_layout(); plt.savefig(f"{REPORT_DIR}/fig4_confusion.png", dpi=220); plt.close()
+
+    # Extra statistics quoted in the report text
+    share = []
+    for f in files:                                 # original sampling rate, mono
+        s, sr0 = librosa.load(f, sr=None, mono=True)
+        P = np.abs(np.fft.rfft(s)) ** 2
+        share.append(P[np.fft.rfftfreq(len(s), 1 / sr0) < 5000].sum() / P.sum())
+    print(f"\nShare of energy below 5 kHz (median over own files): {np.median(share) * 100:.0f} %")
+
+    print("\nFeature medians on own data (bus / tram):")
+    for name in ["low_energy_ratio", "centroid_mean", "mfcc0_mean"]:
+        print(f"  {name:18s} {np.median(X[y == 0, col(name)]):9.2f} / "
+              f"{np.median(X[y == 1, col(name)]):9.2f}")
+    a, b = X[y == 0, col("mfcc0_mean")], X[y == 1, col("mfcc0_mean")]
+    d = (a.mean() - b.mean()) / np.sqrt((a.var(ddof=1) + b.var(ddof=1)) / 2)
+    print(f"Cohen's d for MFCC 0 mean (bus vs tram): {abs(d):.2f}")
+
+    print(f"\nSelected model: {best_name}")
+    print("Feature groups (CV on own data / external test accuracy):")
+    for g, (m, s, e) in groups.items():
+        print(f"  {g:20s} {m:.3f} +- {s:.3f} / {e:.3f}")
+
+    p = final.predict_proba(Xe)[:, 1]               # probability of the tram class
+    print(f"\nExternal test: highest tram probability given to a bus: {p[ye == 0].max():.3f}")
+    print(f"Median energy below 250 Hz of the external trams: "
+          f"{np.median(Xe[ye == 1, col('low_energy_ratio')]):.2f}")
+    print("External trams (tram probability, energy below 250 Hz):")
+    for f, pp, yy, le in zip(efiles, p, ye, Xe[:, col("low_energy_ratio")]):
+        if yy == 1:
+            print(f"  {os.path.basename(f):12s} {pp:.3f}  {le:.2f}  {'WRONG' if pp < 0.5 else ''}")
+    print(f"\nSaved report figures to {REPORT_DIR}/")
 
 
 if __name__ == "__main__":
@@ -341,8 +492,12 @@ if __name__ == "__main__":
     parser.add_argument("--data", help="folder with bus/ and tram/ sub-folders")
     parser.add_argument("--predict", help="wav file to classify with the saved model")
     parser.add_argument("--test", help="folder with class sub-folders to evaluate the saved model")
+    parser.add_argument("--report", action="store_true",
+                        help="recreate the report figures (needs --data and --test folders)")
     args = parser.parse_args()
-    if args.predict:
+    if args.report:
+        report(args.data or "tram_bus", args.test or "test")
+    elif args.predict:
         predict(args.predict)
     elif args.test:
         test(args.test)

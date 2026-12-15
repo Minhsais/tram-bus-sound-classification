@@ -71,6 +71,12 @@ Evaluate the saved model on another folder with one sub-folder per class (`bus/`
 python project_sai_le.py --test test
 ```
 
+Recreate the four report figures in `report_figs/` and print the extra numbers quoted in the report (energy below 5 kHz, feature medians, Cohen's d, feature-group accuracies, external tram probabilities). Needs both the recordings and the test folder:
+
+```bash
+python project_sai_le.py --report --data tram_bus --test test
+```
+
 ## Repository structure
 
 ```
@@ -79,5 +85,5 @@ model_tram_bus.joblib   # trained model used by --predict and --test
 requirements.txt
 tram_bus/               # own recordings: bus/ (22 files), tram/ (20 files)
 figures/                # figures saved by the script
-report_figs/            # figures used in the report
+report_figs/            # figures used in the report (made with --report)
 ```
