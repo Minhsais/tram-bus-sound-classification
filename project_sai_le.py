@@ -429,7 +429,7 @@ def report(data_dir, test_dir):
     ax[1].bar(xp - w / 2, [groups[g][0] for g in gn], w, yerr=[groups[g][1] for g in gn],
               capsize=2, label="Cross-validation (own data)", color="#9467bd")
     ax[1].bar(xp + w / 2, [groups[g][2] for g in gn], w,
-              label="External test (other users)", color="#8c564b")
+              label="External test (Freesound)", color="#8c564b")
     ax[1].set_xticks(xp, gn, rotation=25, ha="right", fontsize=7.5)
     ax[1].set_ylim(0, 1.4); ax[1].set_yticks([0, 0.25, 0.5, 0.75, 1.0])
     ax[1].set_ylabel("Accuracy"); ax[1].set_xlabel("Feature group")
